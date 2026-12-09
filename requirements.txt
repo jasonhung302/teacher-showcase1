@@ -1,4 +1,4 @@
-Flask>=3.0,<4
+Flask>=3.1,<4             # 3.1 起可針對單一請求調整上傳上限（匯入備份檔）
 Pillow>=10.0
 psycopg[binary]>=3.2      # PostgreSQL 驅動
 openpyxl>=3.1            # Excel 批次匯入與完整 Excel 匯出

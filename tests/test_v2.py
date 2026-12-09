@@ -328,6 +328,82 @@ class BackupTests(Base):
         self.login("t001")
         self.assertEqual(self.client.get("/admin/backups").status_code, 403)
 
+    # ---- 後台匯入（從備份檔還原）
+    def _download_new_backup(self):
+        self.login("admin", "Admin1234")
+        self.post("/admin/backups", csrf_from="/admin/")
+        html = self.client.get("/admin/backups").get_data(as_text=True)
+        name = re.search(r"(backup-\d{8}-\d{6}(-\d+)?\.zip)", html).group(1)
+        return self.client.get(f"/admin/backups/{name}").data
+
+    def _web_restore(self, data, password="Admin1234", understand="1", client=None):
+        form = {"file": (io.BytesIO(data), "backup.zip"), "password": password}
+        if understand:
+            form["understand"] = understand
+        return self.post("/admin/backups/restore", form, client=client,
+                         csrf_from="/admin/backups" if client is None else "/")
+
+    def _slogan(self):
+        return self.db("SELECT slogan FROM teacher_profiles WHERE teacher_code='001'")[0][0]
+
+    def test_web_restore_replaces_data_and_can_be_undone(self):
+        data = self._download_new_backup()
+        self.db("UPDATE teacher_profiles SET slogan='備份後改的' WHERE teacher_code='001'")
+        # 密碼錯誤、未勾選確認：都不變更資料
+        self._web_restore(data, password="Wrong1234")
+        self._web_restore(data, understand=None)
+        self.assertEqual(self._slogan(), "備份後改的")
+        r = self._web_restore(data)
+        self.assertEqual(r.status_code, 302)
+        self.assertNotEqual(self._slogan(), "備份後改的")
+        html = self.client.get("/admin/backups").get_data(as_text=True)
+        self.assertIn("匯入完成", html)
+        # 匯入前的資料自動另存、列在清單上可下載；匯回去就回到匯入前的狀態
+        safety = re.search(r"(before-restore-\d{8}-\d{6}(-\d+)?\.zip)", html).group(1)
+        undo = self.client.get(f"/admin/backups/{safety}")
+        self.assertEqual(undo.status_code, 200)
+        self._web_restore(undo.data)
+        self.assertEqual(self._slogan(), "備份後改的")
+        self.assertTrue(self.db("SELECT 1 FROM audit_logs WHERE action = 'backup_restored'"))
+
+    def test_web_restore_rejects_files_that_are_not_backups(self):
+        self.login("admin", "Admin1234")
+        other = io.BytesIO()
+        with zipfile.ZipFile(other, "w") as zf:
+            zf.writestr("hello.txt", "hi")
+        for data, message in ((b"not a zip", "檔案不是 zip 格式"), (other.getvalue(), "這不是本系統的備份檔")):
+            self._web_restore(data)
+            html = self.client.get("/admin/backups").get_data(as_text=True)
+            self.assertIn(message, html)
+        self.assertIsNone(re.search(r"before-restore-\d{8}", html))      # 格式不符時不會動到任何資料
+        self.assertEqual(self.db("SELECT COUNT(*) FROM users WHERE username = 'admin'")[0][0], 1)
+
+    def test_restore_accepts_older_backup_without_newer_tables(self):
+        data = self._download_new_backup()
+        src, out = zipfile.ZipFile(io.BytesIO(data)), io.BytesIO()
+        with zipfile.ZipFile(out, "w") as zf:
+            for n in src.namelist():
+                if n != "db/page_views.csv":
+                    zf.writestr(n, src.read(n))
+        self.db("UPDATE teacher_profiles SET slogan='備份後改的' WHERE teacher_code='001'")
+        self._web_restore(out.getvalue())
+        self.assertNotEqual(self._slogan(), "備份後改的")
+        self.assertEqual(self.db("SELECT COUNT(*) FROM page_views")[0][0], 0)
+
+    def test_large_restore_upload_is_only_allowed_for_admins(self):
+        data = self._download_new_backup()
+        self.app.config["MAX_CONTENT_LENGTH"] = 2048           # 一般上傳上限比備份檔小
+        self.assertGreater(len(data), 2048)
+        self._web_restore(data)
+        self.assertIn("匯入完成", self.client.get("/admin/backups").get_data(as_text=True))
+        teacher = self.app.test_client()
+        self.login("t001", client=teacher)
+        r = self._web_restore(data, password="Demo1234", client=teacher)
+        self.assertEqual(r.status_code, 303)                     # 413：檔案太大，連表單都不會讀
+        self.app.config["MAX_CONTENT_LENGTH"] = 22 * 1024 * 1024
+        r = self._web_restore(b"x", password="Demo1234", client=teacher)
+        self.assertEqual(r.status_code, 403)
+
 
 class PublicPageTests(Base):
     def test_og_meta_and_no_private_data(self):
