@@ -44,7 +44,8 @@ def jpeg_with_exif():
 
 # t001 的完整必填基本資料（送出基本資料表單會覆寫所有欄位，發布前需帶齊必填欄位）
 T001_REQUIRED = {"county": "新北市", "school_name": "新北市板橋區示範國民小學", "teacher_name": "林怡君",
-                 "job_title": "五年級導師", "phone": "0912-345-678", "contact_email": "yijun.lin@example.edu.tw"}
+                 "job_title": "五年級導師", "phone": "0912-345-678", "contact_email": "yijun.lin@example.edu.tw",
+                 "slogan": "讓每個孩子都成為會提問的學習者", "philosophy": "我相信學習始於好奇。"}
 
 
 class Base(unittest.TestCase):
