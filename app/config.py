@@ -71,6 +71,7 @@ class Config:
     IMAGE_MAX_BYTES = _int("IMAGE_MAX_MB", 5) * 1024 * 1024
     PDF_MAX_BYTES = _int("PDF_MAX_MB", 20) * 1024 * 1024
     MAX_CONTENT_LENGTH = (_int("PDF_MAX_MB", 20) + 2) * 1024 * 1024   # 整個請求上限
+    RESTORE_MAX_BYTES = _int("RESTORE_MAX_MB", 500) * 1024 * 1024     # 後台「匯入備份檔」的上限（僅限管理員）
     IMAGE_MAX_SIDE = 2000          # 圖片長邊縮至 2000px，並移除 EXIF（含 GPS）
     MAX_PHOTOS = 20
 

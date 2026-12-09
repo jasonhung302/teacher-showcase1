@@ -10,13 +10,13 @@ from flask import (Blueprint, Response, abort, current_app, flash, g, redirect, 
                    send_file, url_for)
 
 from .backup import NAME_RE as BACKUP_NAME_RE
-from .backup import create_backup, list_backups
+from .backup import create_backup, list_backups, restore_backup
 from .db import execute, get_db, get_setting, insert, local_today, parse_ts, query, set_setting, ts
 from .mail import send_mail
 from .profiles import (checklist, completeness, has_unpublished_changes, load_courses, load_items, overall_pct,
                        required_pct)
 from .security import (admin_required, audit, destroy_user_sessions, generate_temp_password,
-                       hash_password, password_problems)
+                       hash_password, password_problems, verify_password)
 from .services import public_url, site_root, view_stats
 from .storage import get_storage
 
@@ -722,7 +722,8 @@ def backups():
         flash(f"已建立備份 {path.name}。建議下載一份存放到其他地方（例如雲端硬碟）。", "success")
         return redirect(url_for("admin.backups"))
     return render_template("admin/backups.html", rows=list_backups(current_app.config),
-                           last_backup=get_setting("last_backup_at"))
+                           last_backup=get_setting("last_backup_at"),
+                           restore_max_mb=current_app.config["RESTORE_MAX_BYTES"] // 1024 // 1024)
 
 
 @bp.route("/backups/<name>")
@@ -736,6 +737,43 @@ def backup_download(name):
     resp = send_file(path, as_attachment=True, download_name=name, mimetype="application/zip")
     resp.headers["Cache-Control"] = "no-store"
     return resp
+
+
+@bp.route("/backups/restore", methods=["POST"])
+def backup_restore():
+    """匯入備份檔：以備份內容取代目前所有資料（帳號、老師資料、上傳檔），匯入前的資料自動另存一份。"""
+    back = redirect(url_for("admin.backups"))
+    f = request.files.get("file")
+    if not f or not f.filename:
+        flash("請選擇要匯入的備份檔（.zip）。", "error")
+        return back
+    if request.form.get("understand") != "1":
+        flash("請勾選「我了解目前所有資料都會被取代」後再匯入。", "error")
+        return back
+    if not verify_password(g.user["password_hash"], request.form.get("password", "")):
+        flash("目前登入的管理員密碼不正確，未變更任何資料。", "error")
+        return back
+    admin_id, admin_name = g.user["id"], g.user["username"]
+    filename = f.filename[:120]
+    try:
+        safety = restore_backup(current_app.config, f.stream)
+    except ValueError as e:
+        flash(f"無法匯入：{e}。未變更任何資料。", "error")
+        return back
+    except Exception:     # noqa: BLE001
+        current_app.logger.exception("restore failed")
+        flash("匯入過程發生錯誤，請查看伺服器紀錄。匯入前的資料已自動另存為 before-restore 開頭的備份檔，"
+              "可在下方清單下載後重新匯入，回到匯入前的狀態。", "error")
+        return back
+    # 帳號已換成備份檔裡的內容：目前的管理員若不在其中（或同一編號已是別人），這次操作記為無執行者
+    still_admin = query("SELECT 1 FROM users WHERE id = %s AND username = %s AND role = 'admin'",
+                        (admin_id, admin_name), one=True)
+    if not still_admin:
+        g.user = None
+    audit("backup_restored", detail=f"{filename}（執行者 {admin_name}；匯入前資料另存為 {safety.name}）")
+    flash(f"匯入完成：網站資料已換成「{filename}」的內容。匯入前的資料已另存為 {safety.name}，請立即下載保存。"
+          "帳號與密碼也已換成備份檔當時的內容，若被登出，請用備份檔裡的管理員帳號登入。", "success")
+    return back
 
 
 # ================================================================ 操作紀錄

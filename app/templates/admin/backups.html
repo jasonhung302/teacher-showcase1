@@ -1,19 +1,19 @@
 {% extends "base.html" %}
 {% import "macros.html" as m with context %}
-{% block title %}備份｜{{ site_name }}{% endblock %}
+{% block title %}備份（匯出／匯入）｜{{ site_name }}{% endblock %}
 {% block body_class %}page-admin{% endblock %}
 {% block main %}
 <div class="container narrow section">
   <div class="page-head">
-    <div><h1>備份</h1><p class="muted small">最近一次備份：{{ last_backup|localtime if last_backup else '尚未備份' }}</p></div>
+    <div><h1>備份（匯出／匯入）</h1><p class="muted small">最近一次備份：{{ last_backup|localtime if last_backup else '尚未備份' }}</p></div>
     <a class="btn btn-ghost" href="{{ url_for('admin.dashboard') }}">← 返回列表</a>
   </div>
 
   <form method="post" class="card">
     {{ m.csrf() }}
-    <h2>立即備份</h2>
-    <p>備份內容包含資料庫（帳號、老師資料、發布紀錄）與所有上傳檔案，打包成一個 zip。網站不需停機。</p>
-    <p class="small muted">系統保留最近 14 份。建議定期下載一份存到其他地方（例如雲端硬碟或隨身碟），避免主機故障時一起遺失。</p>
+    <h2>匯出：建立備份</h2>
+    <p>把整個網站目前的樣子打包成一個 zip：帳號與密碼、老師資料、課程與教案、發布紀錄、公告、瀏覽統計，以及所有照片和 PDF。網站不需停機。</p>
+    <p class="small muted">建立後請在下方清單按「下載」，存到其他地方（例如雲端硬碟或隨身碟）。主機上只保留最近 14 份，主機重新部署時也可能遺失。</p>
     <button class="btn btn-primary" type="submit">建立備份</button>
   </form>
 
@@ -23,7 +23,10 @@
     <ul class="item-list">
       {% for b in rows %}
         <li class="item-row">
-          <div class="item-main"><strong>{{ b.name }}</strong><span class="small muted">{{ b.size|filesize }}</span></div>
+          <div class="item-main">
+            <strong>{{ b.name }}</strong>
+            <span class="small muted">{{ b.size|filesize }}{% if b.auto %}・匯入前自動另存的資料{% endif %}</span>
+          </div>
           <div class="item-actions"><a class="btn btn-sm btn-ghost" href="{{ url_for('admin.backup_download', name=b.name) }}">下載</a></div>
         </li>
       {% endfor %}
@@ -31,14 +34,37 @@
     {% else %}<p class="muted">尚無備份。</p>{% endif %}
   </div>
 
-  <div class="card">
-    <h2>如何還原</h2>
-    <ol class="tips">
-      <li>先停止網站（在執行網站的視窗按 <kbd>Ctrl</kbd> + <kbd>C</kbd>，或 <code>systemctl stop teacher-showcase</code>）。</li>
-      <li>在專案資料夾執行：<code>python -m flask --app wsgi restore-backup 備份檔路徑.zip</code></li>
-      <li>系統會先把目前資料另存為 <code>before-restore-….zip</code>，再還原，最後重新啟動網站即可。</li>
-    </ol>
-    <p class="small muted">每日自動備份：可將 <code>python -m flask --app wsgi backup</code> 加入排程（Windows「工作排程器」或 Linux cron）。</p>
+  <div class="card card-danger">
+    <h2>匯入：從備份檔還原</h2>
+    <p>上傳之前下載的備份檔（<code>backup-….zip</code>），網站會<strong>整個變回備份當時的樣子</strong>。可用在換新主機、明年接手時搬回舊資料，或資料改壞時回到某個時間點。</p>
+    <ul class="tips">
+      <li><strong>目前所有資料都會被取代</strong>，包括帳號與密碼。匯入後請用備份檔裡的管理員帳號登入。</li>
+      <li>匯入前，系統會自動把目前的資料另存為 <code>before-restore-….zip</code>，出現在上方清單，請立即下載。匯入的結果不對時，把它匯入回去即可復原。</li>
+      <li>匯入時照片會短暫無法顯示，老師正在編輯的內容可能遺失。請選在沒有人使用網站的時段。</li>
+    </ul>
+    <form class="restore-form" method="post" action="{{ url_for('admin.backup_restore') }}" enctype="multipart/form-data"
+          data-confirm="最後確認：以備份檔取代網站目前所有資料？">
+      {{ m.csrf() }}
+      <div class="field">
+        <label for="f-restore">備份檔</label>
+        <label class="file-drop">
+          <input id="f-restore" type="file" name="file" accept=".zip" data-max-mb="{{ restore_max_mb }}" required>
+          <span class="file-drop-text">點此選擇 .zip 備份檔</span>
+          <span class="file-drop-hint">{{ restore_max_mb }} MB 以內；請直接上傳下載的檔案，不要解壓縮後再重新壓縮</span>
+        </label>
+      </div>
+      <div class="field">
+        <label for="f-restore-pw">目前登入的管理員密碼</label>
+        <input id="f-restore-pw" type="password" name="password" required autocomplete="current-password">
+      </div>
+      <div class="field">
+        <label class="check"><input type="checkbox" name="understand" value="1" required> 我了解目前所有資料都會被備份檔的內容取代</label>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn-ghost-danger" type="submit">匯入並取代目前資料</button>
+      </div>
+    </form>
+    <p class="small muted">檔案很大、上傳一直失敗時，可改在電腦上執行 <code>python -m flask --app wsgi restore-backup 備份檔.zip</code>（作法見交接手冊第 7 章）。</p>
   </div>
 </div>
 {% endblock %}

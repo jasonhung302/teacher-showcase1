@@ -46,6 +46,9 @@ def create_app(overrides=None):
     @app.before_request
     def _security_gate():
         load_logged_in_user()          # 1. 驗證登入 Session
+        # 備份檔可能很大：只有已登入的管理員匯入備份時放寬上傳上限（必須在讀取表單之前設定）
+        if request.endpoint == "admin.backup_restore" and g.user is not None and g.user["role"] == "admin":
+            request.max_content_length = app.config["RESTORE_MAX_BYTES"]
         check_csrf()                   # 2. 所有 POST 檢查 CSRF
         return enforce_password_change()   # 3. 首次登入強制改密碼
 
@@ -165,7 +168,7 @@ def create_app(overrides=None):
     # ---------------- 錯誤頁
     @app.errorhandler(RequestEntityTooLarge)
     def _too_large(_e):
-        mb = app.config["MAX_CONTENT_LENGTH"] // 1024 // 1024
+        mb = (request.max_content_length or app.config["MAX_CONTENT_LENGTH"]) // 1024 // 1024
         flash(f"檔案太大，單次上傳上限為 {mb} MB。", "error")
         return redirect(request.referrer or "/"), 303
 

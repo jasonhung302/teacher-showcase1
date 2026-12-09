@@ -11,7 +11,8 @@ from datetime import datetime, timedelta, timezone
 from .db import connect
 from .storage import get_storage
 
-NAME_RE = re.compile(r"^backup-\d{8}-\d{6}(-\d+)?\.zip$")
+# backup-…：手動或排程建立；before-restore-…：匯入（還原）前自動另存的目前資料
+NAME_RE = re.compile(r"^(backup|before-restore)-\d{8}-\d{6}(-\d+)?\.zip$")
 UPLOAD_ENTRY_RE = re.compile(r"^uploads/[A-Za-z0-9_.-]+$")
 KEEP = 14
 
@@ -22,6 +23,8 @@ TABLES = (
     "educations", "teaching_experiences", "specialties", "awards", "certifications", "courses",
     "lesson_plans", "audit_logs", "publish_history", "page_views", "announcements", "settings",
 )
+# 備份檔一定要有的資料表。其餘資料表若不在備份檔裡（例如較舊的備份、之後才新增的資料表），還原後為空白。
+CORE_TABLES = ("users", "teacher_profiles")
 
 
 def backup_dir(cfg):
@@ -78,7 +81,8 @@ def list_backups(cfg):
     items = []
     for p in backup_dir(cfg).iterdir():
         if NAME_RE.match(p.name):
-            items.append({"name": p.name, "path": p, "size": p.stat().st_size})
+            items.append({"name": p.name, "path": p, "size": p.stat().st_size,
+                          "auto": p.name.startswith("before-restore-")})
     return sorted(items, key=lambda x: x["path"].stat().st_mtime, reverse=True)
 
 
@@ -95,10 +99,13 @@ def _csv_columns(zf, table, known):
 
 def _load_tables(conn, zf):
     """以備份內容取代所有資料表。整個過程在同一個交易內：任何一步失敗，資料庫維持還原前的狀態。"""
+    names = set(zf.namelist())
     with conn.transaction(), conn.cursor() as cur:
         cur.execute("SET CONSTRAINTS ALL DEFERRED")      # teacher_profiles ↔ uploaded_files 互相參照
         cur.execute(f"TRUNCATE {', '.join(TABLES)} RESTART IDENTITY CASCADE")
         for table in TABLES:
+            if _table_entry(table) not in names:
+                continue
             cur.execute("SELECT column_name FROM information_schema.columns"
                         " WHERE table_schema = current_schema() AND table_name = %s", (table,))
             known = {r["column_name"] for r in cur.fetchall()}
@@ -118,15 +125,22 @@ def _mime_of(name):
     return {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp", "pdf": "application/pdf"}.get(ext)
 
 
-def restore_backup(cfg, zip_path):
-    """還原（請先停止網站）。目前資料會先另存一份 before-restore-*.zip，避免還原錯誤無法回頭。"""
-    zip_path = os.fspath(zip_path)
+def restore_backup(cfg, zip_file):
+    """以備份檔取代目前所有資料（資料庫＋上傳檔）。zip_file 可以是路徑或已開啟的檔案。
+
+    目前資料會先另存一份 before-restore-*.zip，回傳其路徑，還原結果不對時可再用它還原回來。
+    檔案格式不符時丟出 ValueError，此時不會變更任何資料。
+    """
     entries = {_table_entry(t) for t in TABLES}
-    with zipfile.ZipFile(zip_path) as zf:
+    try:
+        zf = zipfile.ZipFile(zip_file)
+    except zipfile.BadZipFile:
+        raise ValueError("檔案不是 zip 格式，或檔案已損毀") from None
+    with zf:
         names = zf.namelist()
         if "app.db" in names:
             raise ValueError("這是舊版（SQLite）的備份檔，無法還原到 PostgreSQL")
-        if not entries.issubset(names):
+        if not all(_table_entry(t) in names for t in CORE_TABLES):
             raise ValueError("這不是本系統的備份檔（缺少資料表內容）")
         for n in names:
             if n not in entries and not UPLOAD_ENTRY_RE.match(n):
